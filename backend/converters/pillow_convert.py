@@ -264,6 +264,10 @@ class PillowConverter(ConverterInterface):
                 elif output_fmt in ('dds', 'jp2', 'jxl', 'qoi'):
                     img = img.convert('RGBA')
 
+            # JPEG has no 16-bit grayscale mode: scale 16-bit samples down to 8-bit L
+            if output_fmt in ('jpg', 'jpeg') and img.mode.startswith('I;16'):
+                img = img.convert('I').point(lambda value: value / 256).convert('L')
+
             _no_alpha_formats = {'jpg', 'jpeg', 'pdf', 'sgi', 'bmp', 'ppm', 'pcx', 'gif', 'tga',
                                     'dib', 'msp', 'xbm', 'fli', 'flc', 'dcx', 'eps', 'mpo',
                                     'pnm', 'pfm'}

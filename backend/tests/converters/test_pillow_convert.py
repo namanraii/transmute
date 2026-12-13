@@ -37,3 +37,24 @@ def test_integer_tiff_to_png_preserves_16_bit_clipping(tmp_path, output_type):
         assert [image.getpixel((x, 0)) for x in range(5)] == [
             0, 0, 50_000, 65_535, 65_535,
         ]
+
+
+@pytest.mark.parametrize("output_type", ["jpeg", "jpg"])
+def test_16_bit_grayscale_png_to_jpeg(tmp_path, output_type):
+    source = tmp_path / "gray16.png"
+    with Image.new("I;16", (24, 8)) as image:
+        # three 8x8 blocks: black, mid grey and white in 16-bit samples
+        image.putdata([(x // 8) * 32_767 + (x // 16) for x in range(24)] * 8)
+        image.save(source)
+    with Image.open(source) as image:
+        assert image.mode == "I;16"
+
+    converter = PillowConverter(str(source), str(tmp_path), "png", output_type)
+    (output,) = converter.convert()
+
+    with Image.open(output) as image:
+        assert image.format == "JPEG"
+        assert image.mode == "L"
+        assert image.size == (24, 8)
+        for x, expected in ((4, 0), (12, 127), (20, 255)):
+            assert abs(image.getpixel((x, 4)) - expected) <= 2
