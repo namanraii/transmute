@@ -363,6 +363,10 @@ class FFmpegCompressor(CompressorInterface):
             ])
             if fmt in self._mov_family_formats:
                 args.extend(['-video_track_timescale', '90000'])
+            if fmt == 'mkv':
+                # Without explicit maps FFmpeg keeps only one audio and one
+                # subtitle stream. Keep them all ('V' skips cover-art images).
+                args.extend(['-map', '0:V?', '-map', '0:a?', '-map', '0:s?'])
             return args
 
         if fmt in self._vp9_video_formats:

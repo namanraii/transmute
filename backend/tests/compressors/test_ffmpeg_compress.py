@@ -59,6 +59,31 @@ def _make_vfr_gap_mov(path: Path) -> None:
     )
 
 
+def _make_multi_audio_mkv(path: Path) -> None:
+    """Write a short .mkv with one video, two audio and one subtitle stream."""
+    srt = path.with_suffix('.srt')
+    srt.write_text('1\n00:00:00,000 --> 00:00:01,000\nhello\n')
+    subprocess.run(  # nosec B603
+        [
+            FFmpegCompressor.ffmpeg_path,
+            '-v', 'error', '-y',
+            '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=30,trim=end_frame=60',
+            '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=2',
+            '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=48000:duration=2',
+            '-i', str(srt),
+            '-map', '0', '-map', '1', '-map', '2', '-map', '3',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0',
+            '-c:a', 'pcm_s16le',
+            '-metadata:s:a:0', 'language=eng',
+            '-metadata:s:a:1', 'language=spa',
+            str(path),
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+
 @pytest.mark.parametrize("media_type", ["mp4", "mov", "m4v"])
 def test_mp4_family_output_uses_fixed_video_track_timescale(tmp_path, media_type):
     args = _make_compressor(tmp_path, media_type)._build_codec_args('balanced')
@@ -95,3 +120,42 @@ def test_compress_vfr_mov_with_long_frame_gap(monkeypatch, safe_path_test_settin
     # Smaller than the source means the re-encoded file was kept rather than
     # the original bytes being copied through.
     assert output.stat().st_size < input_file.stat().st_size
+
+
+def test_mkv_output_maps_all_audio_and_subtitle_streams(tmp_path):
+    args = _make_compressor(tmp_path, 'mkv')._build_codec_args('balanced')
+
+    maps = [args[i + 1] for i, arg in enumerate(args) if arg == '-map']
+    assert maps == ['0:V?', '0:a?', '0:s?']
+
+
+@requires_ffmpeg
+def test_compress_mkv_keeps_every_audio_track(monkeypatch, safe_path_test_settings):
+    """Regression for #400: compressing an MKV must keep all audio tracks."""
+    monkeypatch.setattr(
+        'compressors.ffmpeg_compress.get_settings', lambda: safe_path_test_settings
+    )
+    input_file = safe_path_test_settings.upload_dir / f"{'d' * 32}.mkv"
+    _make_multi_audio_mkv(input_file)
+
+    compressor = FFmpegCompressor(
+        input_file=str(input_file),
+        output_dir=str(safe_path_test_settings.output_dir),
+        media_type='mkv',
+    )
+    output_files = compressor.compress(compression_level='balanced')
+
+    output = Path(output_files[0])
+    # Smaller than the source means the re-encoded file was kept.
+    assert output.stat().st_size < input_file.stat().st_size
+    probe = FFmpegCompressor(
+        input_file=str(output),
+        output_dir=str(safe_path_test_settings.output_dir),
+        media_type='mkv',
+    ).get_media_probe_data()
+    streams = probe['streams']
+    audio_languages = [
+        s.get('tags', {}).get('language') for s in streams if s['codec_type'] == 'audio'
+    ]
+    assert audio_languages == ['eng', 'spa']
+    assert [s['codec_type'] for s in streams].count('subtitle') == 1
