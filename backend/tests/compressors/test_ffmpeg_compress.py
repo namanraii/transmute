@@ -59,6 +59,23 @@ def _make_vfr_gap_mov(path: Path) -> None:
     )
 
 
+def _make_odd_size_mp4(path: Path) -> None:
+    """Write a short 321x241 .mp4. 4:4:4 chroma allows odd dimensions."""
+    subprocess.run(  # nosec B603
+        [
+            FFmpegCompressor.ffmpeg_path,
+            '-v', 'error', '-y',
+            '-f', 'lavfi', '-i',
+            'testsrc2=size=322x242:rate=30,trim=end_frame=30,format=yuv444p,crop=321:241',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0',
+            str(path),
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+
 @pytest.mark.parametrize("media_type", ["mp4", "mov", "m4v"])
 def test_mp4_family_output_uses_fixed_video_track_timescale(tmp_path, media_type):
     args = _make_compressor(tmp_path, media_type)._build_codec_args('balanced')
@@ -95,3 +112,36 @@ def test_compress_vfr_mov_with_long_frame_gap(monkeypatch, safe_path_test_settin
     # Smaller than the source means the re-encoded file was kept rather than
     # the original bytes being copied through.
     assert output.stat().st_size < input_file.stat().st_size
+
+
+@pytest.mark.parametrize("media_type", sorted(FFmpegCompressor._h264_video_formats))
+def test_h264_output_pads_odd_dimensions_to_even(tmp_path, media_type):
+    args = _make_compressor(tmp_path, media_type)._build_codec_args('balanced')
+
+    assert args[args.index('-vf') + 1] == 'pad=ceil(iw/2)*2:ceil(ih/2)*2'
+
+
+@requires_ffmpeg
+def test_compress_mp4_with_odd_dimensions(monkeypatch, safe_path_test_settings):
+    """Regression for #394: odd-sized video is padded to even, not cropped or failed."""
+    monkeypatch.setattr(
+        'compressors.ffmpeg_compress.get_settings', lambda: safe_path_test_settings
+    )
+    input_file = safe_path_test_settings.upload_dir / f"{'f' * 32}.mp4"
+    _make_odd_size_mp4(input_file)
+
+    compressor = FFmpegCompressor(
+        input_file=str(input_file),
+        output_dir=str(safe_path_test_settings.output_dir),
+        media_type='mp4',
+    )
+    output_files = compressor.compress(compression_level='balanced')
+
+    probe = FFmpegCompressor(
+        input_file=output_files[0],
+        output_dir=str(safe_path_test_settings.output_dir),
+        media_type='mp4',
+    ).get_media_probe_data()
+    video = next(s for s in probe['streams'] if s['codec_type'] == 'video')
+    # Padded by one pixel to the next even size, so no source pixel is lost.
+    assert (video['width'], video['height']) == (322, 242)
